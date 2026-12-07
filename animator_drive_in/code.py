@@ -162,6 +162,7 @@ is_midori_running = False
 override_switch_state = {}
 override_switch_state["switch_value"] = ""
 MP_CMD_WAIT=.1
+button_press_start = None
 
 ################################################################################
 # Loading image as wallpaper on pi
@@ -268,6 +269,9 @@ gc_col("Imports gc, files")
 cfg = files.read_json_file(code_folder + "cfg.json")
 default_cfg = files.read_json_file(code_folder + "default_cfg.json")
 
+cfg.setdefault("museum_mode", False)
+default_cfg.setdefault("museum_mode", False)
+
 
 def get_media_files(folder_to_search, extensions):
     media_dict = {}
@@ -346,6 +350,10 @@ intermission_settings = cfg_intermission_settings["intermission_settings"]
 cfg_add_song = files.read_json_file(
     code_folder + "mvc/add_sounds_animate.json")
 add_snd = cfg_add_song["add_sounds_animate"]
+
+cfg_muse_set = files.read_json_file(
+    code_folder + "mvc/museum_settings.json")
+muse_set = cfg_muse_set["museum_settings"]
 
 ts_mode = False
 lst_opt = ''
@@ -2683,11 +2691,12 @@ def stop_all_media():
 
 
 def exit_early():
-    switch_state = utilities.switch_state(
-        l_sw, r_sw, time.sleep, 3.0, override_switch_state)
-    if switch_state == "left":
-        stop_all_media()
-    time.sleep(0.05)
+    if not cfg["museum_mode"]:
+        switch_state = utilities.switch_state(
+            l_sw, r_sw, time.sleep, 3.0, override_switch_state)
+        if switch_state == "left":
+            stop_all_media()
+    time.sleep(.05)
 
 
 def spk_str(str_to_speak, addLocal):
@@ -2916,40 +2925,55 @@ def logo_when_idle():
 
 
 def check_switches(stop_event):
-    global running_mode, mix_is_paused, exit_set_hdw
-    while not stop_event.is_set():  # Check the stop event
-        switch_state = utilities.switch_state_four_switches(
-            l_sw, r_sw, three_sw, four_sw, time.sleep, 3.0, override_switch_state)
-        if switch_state == "left" and cfg["can_cancel"]:
-            stop_event.set()  # Signal to stop the thread
-            rst_an()
-        elif switch_state == "left_held" and cfg["can_cancel"]:
-            stop_event.set()  # Signal to stop the thread
-            clear_command_queue()
-            rst_an()
-            if cfg["cont_run"]:
-                cfg["cont_run"] = False
-                play_mix(code_folder + "mvc/continuous_mode_deactivated.wav")
-        elif switch_state == "right" and cfg["can_cancel"]:
-            if running_mode == "media_player":
-                if media_player.is_playing():
-                    media_player.pause()
-                else:
-                    media_player.play()
-            elif running_mode == "mix":
-                if mix_is_paused:
-                    mix_media.unpause()
-                    mix_is_paused = False
-                else:
-                    mix_media.pause()
-                    mix_is_paused = True
-        elif switch_state == "three":
-            print("sw three fell")
-            ch_vol("lower")
-        elif switch_state == "four":
-            print("sw four fell")
-            ch_vol("raise")
-        upd_vol(0.05)
+    global running_mode, mix_is_paused, exit_set_hdw, button_press_start
+    button_press_start = None
+    while not stop_event.is_set():
+        if cfg["museum_mode"]:
+            if not switch_io_1.value:
+                if button_press_start is None:
+                    button_press_start = time.monotonic()
+                elif time.monotonic() - button_press_start > 1.0:
+                    button_press_start = None
+                    stop_event.set()
+                    clear_command_queue()
+                    rst_an()
+                    time.sleep(2)
+                    return
+            else:
+                button_press_start = None
+        else:
+            switch_state = utilities.switch_state_four_switches(
+                l_sw, r_sw, three_sw, four_sw, time.sleep, 3.0, override_switch_state)
+            if switch_state == "left" and cfg["can_cancel"]:
+                stop_event.set()
+                rst_an()
+            elif switch_state == "left_held" and cfg["can_cancel"]:
+                stop_event.set()
+                clear_command_queue()
+                rst_an()
+                if cfg["cont_run"]:
+                    cfg["cont_run"] = False
+                    play_mix(code_folder + "mvc/continuous_mode_deactivated.wav")
+            elif switch_state == "right" and cfg["can_cancel"]:
+                if running_mode == "media_player":
+                    if media_player.is_playing():
+                        media_player.pause()
+                    else:
+                        media_player.play()
+                elif running_mode == "mix":
+                    if mix_is_paused:
+                        mix_media.unpause()
+                        mix_is_paused = False
+                    else:
+                        mix_media.pause()
+                        mix_is_paused = True
+            elif switch_state == "three":
+                print("sw three fell")
+                ch_vol("lower")
+            elif switch_state == "four":
+                print("sw four fell")
+                ch_vol("raise")
+        upd_vol(.05)
 
 
 def run_check_switches_thread():
@@ -3119,6 +3143,8 @@ def an_light(f_nm):
             files.log_item(log_this)
             resp = set_hdw(ft1[1], dur)
             if resp == "STOP":
+                stop_event.set()
+                check_thread.join()
                 result = an_done_reset(resp)
                 return result
             flsh_i += 1
@@ -3693,36 +3719,52 @@ class BseSt(Ste):
         Ste.exit(self, mch)
 
     def upd(self, mch):
-        global running_mode, override_switch_state
+        global running_mode, override_switch_state, button_press_start
         if running_mode != "time_stamp_mode":
             process_commands()
-            switch_state = utilities.switch_state_four_switches(
-                l_sw, r_sw, three_sw, four_sw, time.sleep, 3.0, override_switch_state)
-            if switch_state == "left_held":
-                if cfg["cont_run"]:
-                    cfg["cont_run"] = False
-                    play_mix(code_folder + "mvc/continuous_mode_deactivated.wav")
-                else:
-                    cfg["cont_run"] = True
-                    play_mix(code_folder + "mvc/continuous_mode_activated.wav")
-                files.write_json_file(code_folder + "cfg.json", cfg)
-                time.sleep(.5)
-            elif switch_state == "left" or cfg["cont_run"]:
-                add_command(cfg["option_selected"])
-                time.sleep(.5)
-            elif switch_state == "right":
-                mch.go_to('main_menu')
-                time.sleep(.5)
-            elif switch_state == "three":
-                print("sw three fell")
-                ch_vol("lower")
-                time.sleep(.5)
-            elif switch_state == "four":
-                print("sw four fell")
-                ch_vol("raise")
-                time.sleep(.5)
-        time.sleep(0.05)
-
+            if cfg["museum_mode"]:
+                switch_state = utilities.switch_state_four_switches(
+                    l_sw, r_sw, three_sw, four_sw, time.sleep, 1.0, override_switch_state)
+                if switch_state == "left":
+                    button_press_start = None
+                    an(cfg["option_selected"])
+                    time.sleep(.5)
+                elif switch_state == "right":
+                    mch.go_to("main_menu")
+                    time.sleep(.5)
+                elif switch_state == "three":
+                    ch_vol("lower")
+                    time.sleep(.5)
+                elif switch_state == "four":
+                    ch_vol("raise")
+                    time.sleep(.5)
+            else:
+                switch_state = utilities.switch_state_four_switches(
+                    l_sw, r_sw, three_sw, four_sw, time.sleep, 3.0, override_switch_state)
+                if switch_state == "left_held":
+                    if cfg["cont_run"]:
+                        cfg["cont_run"] = False
+                        play_mix(code_folder + "mvc/continuous_mode_deactivated.wav")
+                    else:
+                        cfg["cont_run"] = True
+                        play_mix(code_folder + "mvc/continuous_mode_activated.wav")
+                    files.write_json_file(code_folder + "cfg.json", cfg)
+                    time.sleep(.5)
+                elif switch_state == "left" or cfg["cont_run"]:
+                    add_command(cfg["option_selected"])
+                    time.sleep(.5)
+                elif switch_state == "right":
+                    mch.go_to("main_menu")
+                    time.sleep(.5)
+                elif switch_state == "three":
+                    print("sw three fell")
+                    ch_vol("lower")
+                    time.sleep(.5)
+                elif switch_state == "four":
+                    print("sw four fell")
+                    ch_vol("raise")
+                    time.sleep(.5)
+        time.sleep(.05)
 
 class Main(Ste):
 
@@ -3751,23 +3793,25 @@ class Main(Ste):
             play_mix(code_folder + "mvc/" + main_m[self.i] + ".wav")
             self.sel_i = self.i
             self.i += 1
-            if self.i > len(main_m)-1:
+            if self.i > len(main_m) - 1:
                 self.i = 0
         if switch_state == "right":
             sel_mnu = main_m[self.sel_i]
             if sel_mnu == "choose_sounds":
-                mch.go_to('choose_sounds')
+                mch.go_to("choose_sounds")
             elif sel_mnu == "add_sounds_animate":
-                mch.go_to('add_sounds_animate')
+                mch.go_to("add_sounds_animate")
             elif sel_mnu == "web_options":
-                mch.go_to('web_options')
+                mch.go_to("web_options")
             elif sel_mnu == "volume_level_adjustment":
-                mch.go_to('volume_level_adjustment')
+                mch.go_to("volume_level_adjustment")
             elif sel_mnu == "intermission_settings":
-                mch.go_to('intermission_settings')
+                mch.go_to("intermission_settings")
+            elif sel_mnu == "museum_settings":
+                mch.go_to("museum_settings")
             else:
                 play_mix(code_folder + "mvc/all_changes_complete.wav")
-                mch.go_to('base_state')
+                mch.go_to("base_state")
 
 
 class Snds(Ste):
@@ -3997,6 +4041,42 @@ class WebOpt(Ste):
             else:
                 mch.go_to('base_state')
 
+
+class MuseumOpt(Ste):
+    def __init__(self):
+        self.i = 0
+        self.sel_i = 0
+    @property
+    def name(self):
+        return "museum_settings"
+    def enter(self, mch):
+        files.log_item("Set museum options")
+        play_mix(code_folder + "mvc/museum_settings_menu.wav")
+        l_r_but()
+        Ste.enter(self, mch)
+    def exit(self, mch):
+        Ste.exit(self, mch)
+    def upd(self, mch):
+        switch_state = utilities.switch_state(
+            l_sw, r_sw, time.sleep, 3.0, override_switch_state)
+        if switch_state == "left":
+            play_mix(code_folder + "mvc/" + muse_set[self.i] + ".wav")
+            self.sel_i = self.i
+            self.i += 1
+            if self.i > len(muse_set) - 1:
+                self.i = 0
+        if switch_state == "right":
+            selected_menu_item = muse_set[self.sel_i]
+            if selected_menu_item == "museum_mode_on":
+                cfg["museum_mode"] = True
+                cfg["cont_run"] = False
+                files.write_json_file(code_folder + "cfg.json", cfg)
+            elif selected_menu_item == "museum_mode_off":
+                cfg["museum_mode"] = False
+                files.write_json_file(code_folder + "cfg.json", cfg)
+            play_mix(code_folder + "mvc/all_changes_complete.wav")
+            mch.go_to("base_state")
+
 ###############################################################################
 # Create the state machine
 
@@ -4009,6 +4089,7 @@ st_mch.add(AddSnds())
 st_mch.add(VolumeLevelAdjustment())
 st_mch.add(WebOpt())
 st_mch.add(IntermissionSettings())
+st_mch.add(MuseumOpt())
 
 
 time.sleep(0.05)
