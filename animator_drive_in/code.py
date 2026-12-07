@@ -162,7 +162,6 @@ is_midori_running = False
 override_switch_state = {}
 override_switch_state["switch_value"] = ""
 MP_CMD_WAIT=.1
-button_press_start = None
 
 ################################################################################
 # Loading image as wallpaper on pi
@@ -227,9 +226,6 @@ def change_wallpaper(image_path):
             print(f"Image load error: {e}")
 
 
-change_wallpaper(media_folder + 'pictures/logo.jpg')
-
-
 def f_exists(filename):
     try:
         status = os.stat(filename)
@@ -271,6 +267,11 @@ default_cfg = files.read_json_file(code_folder + "default_cfg.json")
 
 cfg.setdefault("museum_mode", False)
 default_cfg.setdefault("museum_mode", False)
+
+if cfg["museum_mode"]:
+    change_wallpaper(media_folder + 'pictures/museum_logo.jpg')
+else:
+    change_wallpaper(media_folder + 'pictures/logo.jpg')
 
 
 def get_media_files(folder_to_search, extensions):
@@ -2918,43 +2919,40 @@ def logo_when_idle():
             time_counter += 1
             if time_counter == 2:
                 open_midori()
-                change_wallpaper(media_folder + 'pictures/logo.jpg')
+                if not cfg["museum_mode"]:
+                    change_wallpaper(media_folder + 'pictures/logo.jpg')
         else:
             time_counter = 0
         time.sleep(1)
 
-
 def check_switches(stop_event):
-    global running_mode, mix_is_paused, exit_set_hdw, button_press_start
-    button_press_start = None
+    global running_mode, mix_is_paused, exit_set_hdw
     while not stop_event.is_set():
         if cfg["museum_mode"]:
-            if not switch_io_1.value:
-                if button_press_start is None:
-                    button_press_start = time.monotonic()
-                elif time.monotonic() - button_press_start > 1.0:
-                    button_press_start = None
-                    stop_event.set()
-                    clear_command_queue()
-                    rst_an()
-                    time.sleep(2)
-                    return
-            else:
-                button_press_start = None
+            hold_time = 1.0
         else:
-            switch_state = utilities.switch_state_four_switches(
-                l_sw, r_sw, three_sw, four_sw, time.sleep, 3.0, override_switch_state)
-            if switch_state == "left" and cfg["can_cancel"]:
+            hold_time = 3.0
+        switch_state = utilities.switch_state_four_switches(
+            l_sw, r_sw, three_sw, four_sw, time.sleep, hold_time, override_switch_state)
+        if stop_event.is_set():
+            return
+        if switch_state == "left":
+            if not cfg["museum_mode"] and cfg["can_cancel"]:
                 stop_event.set()
                 rst_an()
-            elif switch_state == "left_held" and cfg["can_cancel"]:
+        elif switch_state == "left_held":
+            if cfg["museum_mode"]:
+                stop_event.set()
+                rst_an()
+            elif cfg["can_cancel"]:
                 stop_event.set()
                 clear_command_queue()
                 rst_an()
                 if cfg["cont_run"]:
                     cfg["cont_run"] = False
                     play_mix(code_folder + "mvc/continuous_mode_deactivated.wav")
-            elif switch_state == "right" and cfg["can_cancel"]:
+        elif switch_state == "right":
+            if not cfg["museum_mode"] and cfg["can_cancel"]:
                 if running_mode == "media_player":
                     if media_player.is_playing():
                         media_player.pause()
@@ -2967,15 +2965,12 @@ def check_switches(stop_event):
                     else:
                         mix_media.pause()
                         mix_is_paused = True
-            elif switch_state == "three":
-                print("sw three fell")
-                ch_vol("lower")
-            elif switch_state == "four":
-                print("sw four fell")
-                ch_vol("raise")
+        elif switch_state == "three":
+            ch_vol("lower")
+        elif switch_state == "four":
+            ch_vol("raise")
         upd_vol(.05)
-
-
+        
 def run_check_switches_thread():
     stop_event = threading.Event()  # Create a stop event
     check_thread = threading.Thread(target=check_switches, args=(stop_event,))
@@ -2991,7 +2986,8 @@ def rst_an(file_name=media_folder + 'pictures/black.jpg'):
     led.brightness = 1.0
     led.fill((0, 0, 0))
     led.show()
-    change_wallpaper(file_name)
+    if not cfg["museum_mode"]:
+        change_wallpaper(file_name)
     time.sleep(0.5)
     l_sw.update()
     r_sw.update()
@@ -3154,7 +3150,8 @@ def an_light(f_nm):
             if flsh_i > len(flsh_t)-1:
                 stop_event.set()  # Signal the thread to stop
                 check_thread.join()  # Wait for the thread to finish
-                change_wallpaper(media_folder + 'pictures/black.jpg')
+                if not cfg["museum_mode"]:
+                    change_wallpaper(media_folder + 'pictures/black.jpg')
                 hide_terminal()
                 led.brightness = 1.0
                 led.fill((0, 0, 0))
@@ -3719,15 +3716,14 @@ class BseSt(Ste):
         Ste.exit(self, mch)
 
     def upd(self, mch):
-        global running_mode, override_switch_state, button_press_start
+        global running_mode, override_switch_state
         if running_mode != "time_stamp_mode":
             process_commands()
             if cfg["museum_mode"]:
                 switch_state = utilities.switch_state_four_switches(
                     l_sw, r_sw, three_sw, four_sw, time.sleep, 1.0, override_switch_state)
                 if switch_state == "left":
-                    button_press_start = None
-                    an(cfg["option_selected"])
+                    add_command(cfg["option_selected"])
                     time.sleep(.5)
                 elif switch_state == "right":
                     mch.go_to("main_menu")
