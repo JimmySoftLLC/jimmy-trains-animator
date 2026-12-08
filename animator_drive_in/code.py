@@ -1030,19 +1030,17 @@ def is_allowed_led(i: int) -> bool:
     return i in only_lights_set
 
 
-def safe_set_led(i: int, rgb: tuple[int, int, int], store_logical: bool = True) -> bool:
-    """
-    Set an LED ONLY if allowed. Applies pixel_scale + neo_brightness automatically.
-    rgb is 'logical' (pre-scale, pre-brightness).
-    """
+def safe_set_led(i: int, rgb, store_logical: bool = True) -> bool:
     if not is_allowed_led(i):
         return False
-
+    if isinstance(rgb, int):
+        r = (rgb >> 16) & 255
+        g = (rgb >> 8) & 255
+        b = rgb & 255
+        rgb = (r, g, b)
     if store_logical:
-        logical_led[i] = rgb  # store unscaled/unbrightened
-
+        logical_led[i] = rgb
     led[i] = apply_brightness(i, rgb, neo_brightness)
-    print("LED set to: ", led[i])
     return True
 
 
@@ -2978,7 +2976,7 @@ def run_check_switches_thread():
     return check_thread, stop_event
 
 
-def rst_an(file_name=media_folder + 'pictures/black.jpg'):
+def rst_an():
     global current_media_playing, exit_set_hdw
     exit_set_hdw = True
     stop_all_media()
@@ -2986,8 +2984,6 @@ def rst_an(file_name=media_folder + 'pictures/black.jpg'):
     led.brightness = 1.0
     led.fill((0, 0, 0))
     led.show()
-    if not cfg["museum_mode"]:
-        change_wallpaper(file_name)
     time.sleep(0.5)
     l_sw.update()
     r_sw.update()
@@ -3116,6 +3112,8 @@ def an_light(f_nm):
     srt_t = time.monotonic()
 
     window_moved = False
+    if cfg["cont_run"] and not cfg["museum_mode"] and is_video:
+        change_wallpaper(media_folder + 'pictures/black.jpg')
 
     while True:
         t_past = time.monotonic()-srt_t
@@ -3150,8 +3148,6 @@ def an_light(f_nm):
             if flsh_i > len(flsh_t)-1:
                 stop_event.set()  # Signal the thread to stop
                 check_thread.join()  # Wait for the thread to finish
-                if not cfg["museum_mode"]:
-                    change_wallpaper(media_folder + 'pictures/black.jpg')
                 hide_terminal()
                 led.brightness = 1.0
                 led.fill((0, 0, 0))
@@ -4155,7 +4151,7 @@ def stop_program():
         zeroconf.unregister_service(mdns_info)
         zeroconf.close()
         httpd.shutdown()
-    rst_an(media_folder + 'pictures/logo.jpg')
+    rst_an()
     quit()
 
 
