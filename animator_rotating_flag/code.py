@@ -66,36 +66,17 @@ led.show()
 
 
 def initialize_servos(pins):
-    """
-    Initialize PWM for servo(s).
-
-    Args:
-    pins (list): List of pin objects (e.g., [board.GP2]).
-
-    Returns:
-    list: List of PWMOut objects for the servos.
-    """
     global servo_arr, prev_pos_arr
     servo_arr = []
     prev_pos_arr = []
     for pin in pins:
-        pwm = pwmio.PWMOut(pin, duty_cycle=2**15, frequency=50)
+        pwm = pwmio.PWMOut(pin, duty_cycle=0, frequency=50)
         servo_arr.append(pwm)
         prev_pos_arr.append(90)
     return servo_arr
 
-# Function to set servo angle (0 to 180 degrees) - indexed by servo_id
-
-
 def set_servo_angle(servo_id, angle):
     global prev_pos_arr
-    """
-    Set angle for a specific servo with extended pulse range.
-
-    Args:
-    servo_id (int): Index of the servo (0 to len(servos)-1).
-    angle (float): Angle in degrees (0-180).
-    """
     if servo_id >= len(servo_arr):
         raise ValueError(
             f"Servo ID {servo_id} out of range. Max: {len(servo_arr)-1}")
@@ -111,13 +92,6 @@ def set_servo_angle(servo_id, angle):
 
 
 class WindSimulator:
-    """
-    Enhanced physics-based wind simulator for single-servo flag rigging.
-    Removes fixed centering; uses wind-driven drift with random direction variations
-    for more natural, unpredictable waving. Turbulence is amplified for randomness.
-    Simplified to single servo—no segments or coupling.
-    """
-
     def __init__(self, segment_length=0.2, air_density=1.2, drag_coeff=1.0):
         """
         Args:
@@ -158,7 +132,6 @@ class WindSimulator:
         self.current_wind_speed = self.base_wind_speed
 
     def update_wind(self):
-        """Generate highly variable wind with random direction shifts and amplified turbulence."""
         self.turb_time += self.dt
 
         # Base wind with random speed fluctuations
@@ -193,7 +166,6 @@ class WindSimulator:
         self.wind_y = -wind_speed * math.cos(self.wind_dir)
 
     def compute_torque(self):
-        """Compute drag torque based on wind and angle (single servo)."""
         # Relative wind angle: wind_dir - angle
         rel_angle = self.wind_dir - self.angle
 
@@ -210,7 +182,7 @@ class WindSimulator:
         return torque
 
     def physics_step(self):
-        """Euler integration: ang_vel += torque / inertia * dt; angle += ang_vel * dt"""
+        #Euler integration: ang_vel += torque / inertia * dt; angle += ang_vel * dt"""
         self.update_wind()
 
         # Compute torque for the single servo
@@ -249,48 +221,20 @@ smooth_factor = 0.05  # Default medium; will randomize on shift
 # --- Speed limiting (keeps old look, just caps how fast servo can move) ---
 MAX_DEG_PER_SEC = 90.0   # try 60.0, 90.0, 120.0 (lower = slower)
 _last_cmd_angle = None
-_last_cmd_time = None
-
 
 def limit_servo_speed(target_angle_deg, dt_guess=0.02, reset=False):
-    """
-    Rate-limit the commanded servo angle to MAX_DEG_PER_SEC.
-
-    Fix for "jerk between cycles":
-      - when reset=True, we initialize the limiter to the CURRENT SERVO POSITION
-        so the next cycle starts seamlessly from wherever it ended.
-    """
-    global _last_cmd_angle, _last_cmd_time
-
-    now = time.monotonic()
-
-    if reset:
-        # Initialize limiter to the servo's actual last position (no jump)
-        _last_cmd_angle = float(prev_pos_arr[0]) if len(prev_pos_arr) else target_angle_deg
-        _last_cmd_time = now
+    global _last_cmd_angle
+    if reset or _last_cmd_angle is None:
+        _last_cmd_angle = float(prev_pos_arr[0])
         return _last_cmd_angle
-
-    if _last_cmd_angle is None or _last_cmd_time is None:
-        _last_cmd_angle = target_angle_deg
-        _last_cmd_time = now
-        return target_angle_deg
-
-    dt = now - _last_cmd_time
-    if dt <= 0:
-        dt = dt_guess
-
-    max_step = MAX_DEG_PER_SEC * dt  # degrees allowed this update
-
+    max_step = MAX_DEG_PER_SEC * dt_guess
     delta = target_angle_deg - _last_cmd_angle
     if delta > max_step:
         target_angle_deg = _last_cmd_angle + max_step
     elif delta < -max_step:
         target_angle_deg = _last_cmd_angle - max_step
-
     _last_cmd_angle = target_angle_deg
-    _last_cmd_time = now
     return target_angle_deg
-
 
 def physics_wind_motion(min_angle_deg, max_angle_deg, wind_sim, dur):
     global current_offset, target_offset, wave_count, updates_til_shift, smooth_factor
@@ -309,22 +253,21 @@ def physics_wind_motion(min_angle_deg, max_angle_deg, wind_sim, dur):
     """
     if len(servo_arr) != 1:
         raise ValueError("This simplified version is for a single servo only.")
-
-    print(
-        f"Starting random physics-based wind simulation on 1 servo with dynamic LEDs for {dur} seconds...")
-
-    # --- NEW: Reset rate limiter to current servo position for seamless restarts ---
-    limit_servo_speed(float(prev_pos_arr[0]), dt_guess=wind_sim.dt, reset=True)
-
+    print(f"Starting wind simulation for {dur} seconds...")
     start_time = time.monotonic()
-
     if cfg["light"] == "auto":
-            if cfg["timer_val"] != "timer_0_seconds" or cfg["timer"] == False:
-                turn_on_led()
-            else:
-                led.brightness = 1.0
-                led.show()
-
+        if cfg["timer_val"] != "timer_0_seconds" or cfg["timer"] == False:
+            turn_on_led()
+        else:
+            led.brightness = 1.0
+            led.show()
+    # Synchronize wind simulator with the last servo position
+    wind_sim.angle = math.radians(prev_pos_arr[0] - current_offset)
+    wind_sim.ang_vel = 0.0
+    # Reactivate servo at its last commanded position
+    set_servo_angle(0, prev_pos_arr[0])
+    # Reset speed limiter AFTER the LED fade-in
+    limit_servo_speed(float(prev_pos_arr[0]), dt_guess=wind_sim.dt, reset=True)
     try:
         while True:
             current_time = time.monotonic()
@@ -334,51 +277,26 @@ def physics_wind_motion(min_angle_deg, max_angle_deg, wind_sim, dur):
                     if cfg["timer_val"] != "timer_0_seconds" or cfg["timer"] == False:
                         turn_off_led()
                 break
-
-            # Physics update (UNCHANGED)
             wind_sim.physics_step()
-
-            # Convert physics angle to degrees
             angle_deg = math.degrees(wind_sim.angle)
-
-            # Soft clamp to physics limits (before offset)
             if angle_deg < min_angle_deg:
                 angle_deg = min_angle_deg + 0.1 * (angle_deg - min_angle_deg)
             elif angle_deg > max_angle_deg:
                 angle_deg = max_angle_deg + 0.1 * (angle_deg - max_angle_deg)
-
-            # Add smoothed shifting offset (UNCHANGED)
             angle_deg += current_offset
-
-            # Final hard clamp to servo range (0-180)
             angle_deg = max(0, min(180, angle_deg))
-
-            # Speed limit the commanded motion
             angle_deg = limit_servo_speed(angle_deg, dt_guess=wind_sim.dt)
-
             set_servo_angle(0, angle_deg)
-
-            # Update smoothing: lerp current toward target
-            if abs(current_offset - target_offset) > 0.1:  # If shifting
+            if abs(current_offset - target_offset) > 0.1:
                 current_offset += smooth_factor * (target_offset - current_offset)
-
-            # Count "waves" as updates
             wave_count += 1
-
-            # Check if time to initiate new wind shift
             if wave_count >= updates_til_shift:
-                # New random center offset
                 target_offset = random.uniform(-60, 60)
-
-                # Randomize smoothing: 0.01-0.05 smooth, 0.06-0.20 abrupt
                 smooth_factor = random.uniform(0.01, 0.20)
-
-                # Reset for next shift
                 wave_count = 0
                 updates_til_shift = random.randint(20, 100)
-
             time.sleep(wind_sim.dt)
-            if (top_sw_io.value == False):
+            if top_sw_io.value == False:
                 sw = utilities.switch_state(top_sw, bot_sw, time.sleep, 3.0)
                 if sw == "left_held":
                     cfg["timer"] = False
@@ -388,7 +306,6 @@ def physics_wind_motion(min_angle_deg, max_angle_deg, wind_sim, dur):
                         led.brightness = 0
                         led.show()
                     break
-
     except KeyboardInterrupt:
         print("\nSimulation stopped by user.")
 
@@ -436,13 +353,16 @@ srt_t = time.monotonic()
 
 def move_at_speed(n, new_position, speed):
     global prev_pos_arr
+    start_position = int(prev_pos_arr[n])
+    new_position = int(new_position)
     sign = 1
-    if prev_pos_arr[n] > new_position:
-        sign = - 1
-    for servo_pos in range(prev_pos_arr[n], new_position, sign):
+    if start_position > new_position:
+        sign = -1
+    for servo_pos in range(start_position, new_position, sign):
         m_servo(n, servo_pos)
         time.sleep(speed)
     m_servo(n, new_position)
+    time.sleep(speed)
 
 
 def m_servo(n, p):
@@ -454,6 +374,9 @@ def m_servo(n, p):
     set_servo_angle(0, float(p))
     prev_pos_arr[n] = p
 
+def servo_off(n):
+    servo_arr[n].duty_cycle = 0
+
 
 ################################################################################
 # animations
@@ -464,11 +387,11 @@ def s_1_wiggle_movement(n, center_pt, cyc, spd, wiggle_amount=7):
 
 
 def an():
-    # Set limits (full range as specified)
-    min_angle = 0  # Degrees
+    min_angle = 0
     max_angle = 180
     wave_dur = random.randint(20, 60)
     physics_wind_motion(min_angle, max_angle, wind_sim, wave_dur)
+    servo_off(0)
 
 
 def show_mode(cycles):
@@ -478,6 +401,8 @@ def show_mode(cycles):
     for _ in range(cycles):
         move_at_speed(0, middle_point, show_mode_spd)
         move_at_speed(0, cfg["mode_pos"], show_mode_spd)
+    time.sleep(0.2)
+    servo_off(0)
 
 
 def show_timer_mode():
@@ -494,6 +419,8 @@ def show_timer_program_option(cycles):
     for _ in range(cycles):
         move_at_speed(0, middle_point, cfg["mode_speed"])
         move_at_speed(0, cfg["mode_pos"], cfg["mode_speed"])
+    time.sleep(0.2)
+    servo_off(0)
 
 ################################################################################
 # State Machine
