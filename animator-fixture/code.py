@@ -140,26 +140,6 @@ FALL_LOG = 10
 
 p_arr = [90, 90, 90, 90, 90, 90]
 
-
-async def cyc_servo(n, s, p_up, p_dwn):
-    global p_arr
-    while mix.voice[0].playing:
-        n_p = p_up
-        sign = 1
-        if p_arr[n] > n_p:
-            sign = - 1
-        for a in range(p_arr[n], n_p, sign):
-            m_servo(a)
-            await asyncio.sleep(s)
-        n_p = p_dwn
-        sign = 1
-        if p_arr[n] > n_p:
-            sign = - 1
-        for a in range(p_arr[n], n_p, sign):
-            m_servo(a)
-            await asyncio.sleep(s)
-
-
 def m_servo(n, p):
     global p_arr
     if p < 0:
@@ -167,7 +147,31 @@ def m_servo(n, p):
     if p > 180:
         p = 180
     s_arr[n].angle = p
-    p_arr[n][n] = p
+    p_arr[n] = p
+
+
+async def m_servo_speed(num, p, speed):
+    if num < 0 or num > 6 or speed <= 0:
+        return
+    p = max(0, min(180, p))
+    end = int(round(p * 10))
+    delay = speed / 10
+    if num == 0:
+        indexes = range(6)
+    else:
+        indexes = [num - 1]
+    for n in indexes:
+        start = int(round(p_arr[n] * 10))
+        if start < end:
+            step = 1
+        else:
+            step = -1
+        for pos in range(start, end, step):
+            if exit_set_hdw_async:
+                return
+            m_servo(n, pos / 10)
+            time.sleep(delay)
+        m_servo(n, end / 10)
 
 ################################################################################
 # Setup neo pixels
@@ -818,58 +822,35 @@ async def an_async(f_nm):
         files.log_item(e)
     gc_col("Animation complete.")
 
-
 async def an_light_async(f_nm):
-    """Asynchronous animation lighting."""
-
     flsh_t = []
     if f_exists("animations/" + f_nm + ".json"):
         flsh_t = files.read_json_file("animations/" + f_nm + ".json")
-
-    # add end command to time stamps to stop video when timestamps run out
-    ft_last = flsh_t[len(flsh_t)-1].split("|")
-    tm_last = float(ft_last[0]) + .1
-    flsh_t.append(str(tm_last) + "|E")
-    flsh_t.append(str(tm_last + .1) + "|E")
-
     flsh_i = 0
     srt_t = time.monotonic()
-
-    while True:
+    while flsh_i < len(flsh_t):
+        if exit_set_hdw_async:
+            return
         t_past = time.monotonic() - srt_t
-        if flsh_i < len(flsh_t)-1:
-            ft1 = flsh_t[flsh_i].split("|")
+        ft1 = flsh_t[flsh_i].split("|")
+        if flsh_i < len(flsh_t) - 1:
             ft2 = flsh_t[flsh_i + 1].split("|")
             dur = float(ft2[0]) - float(ft1[0]) - 0.25
         else:
             dur = 0.25
         if dur < 0:
             dur = 0
-
-        if t_past > float(ft1[0]) - 0.25 and flsh_i < len(flsh_t)-1:
+        if t_past >= float(ft1[0]) - 0.25:
             files.log_item(f"time elapsed: {t_past} Timestamp: {ft1[0]}")
             if len(ft1) == 1 or ft1[1] == "":
                 result = await set_hdw_async("", dur)
-                if result == "STOP":
-                    await asyncio.sleep(0)  # Yield control to other tasks
-                    break
             else:
                 result = await set_hdw_async(ft1[1], dur)
-                if result == "STOP":
-                    await asyncio.sleep(0)  # Yield control to other tasks
-                    break
+            if result == "STOP":
+                return
             flsh_i += 1
-
-        # print (flsh_i)
-
-        await asyncio.sleep(0)  # Yield control to other tasks
-
-        # Exit condition for stopping animation
-        if flsh_i >= len(flsh_t)-1:
-            # led.fill((0, 0, 0))
-            # led.show()
-            break
-
+        await asyncio.sleep(0)
+        
 ##############################
 # animation effects
 
@@ -1007,21 +988,19 @@ def bnd(c, l, u):
 sp = [0, 0, 0, 0, 0, 0]
 br = 0
 
-
 async def set_hdw_async(input_string, dur):
-    """Async hardware control for NeoPixel lights."""
     global sp, br, exit_set_hdw_async
     segs = input_string.split(",")
     try:
-        print ("cmd: ", segs)
+        print("cmd: ", segs)
         for seg in segs:
-            if seg == "":
-                print("no command")
             if exit_set_hdw_async:
                 return "STOP"
-            if seg[0] == 'E':  # end an
+            if seg == "":
+                continue
+            if seg[0] == 'E':
                 return "STOP"
-            # SAWn_CYCLES_SPEED_DELAY_FALL, n servo (1-6), CYCLE (1 to 100), SPEED (decimal sec), DELAY (decimal sec), FALL (0 none, 1 Fall)
+            # SAWn_CYCLES_SPEED_DELAY_FALL
             elif seg.startswith("SAW"):
                 parts = seg.split("_")
                 num = int(parts[0][3:])
@@ -1030,35 +1009,40 @@ async def set_hdw_async(input_string, dur):
                 end_delay = float(parts[3])
                 fall_log = int(parts[4]) == 1
                 await saw_servo(num, cycles, stroke_time, end_delay, fall_log)
-            # SNXXX = Servo N (0 All, 1-6) XXX 0 to 180
+            # SNXXX = Servo N (0 All, 1-6), XXX decimal degrees
+            # SNXXX_SSS = Servo with speed in degrees per second
             elif seg[0] == 'S':
-                num = int(seg[1])
-                v = int(seg[2:])
-                if num == 0:
-                    for i in range(6):
-                        s_arr[i].angle = v
+                parts = seg.split("_")
+                num = int(parts[0][1])
+                v = float(parts[0][2:])
+                if num < 0 or num > 6:
+                    continue
+                if len(parts) > 1:
+                    speed = float(parts[1])
+                    await m_servo_speed(num, v, speed)
                 else:
-                    s_arr[num-1].angle = int(v)
+                    if num == 0:
+                        for i in range(6):
+                            m_servo(i, v)
+                    else:
+                        m_servo(num - 1, v)
             elif seg[:2] == 'LN':
                 segs_split = seg.split("_")
-                light_n = int(segs_split[0][2:])-1
+                light_n = int(segs_split[0][2:]) - 1
                 r = int(segs_split[1])
                 g = int(segs_split[2])
                 b = int(segs_split[3])
                 set_neo_to(light_n, r, g, b)
-            # modules NMZZZ_I_XXX = Neo 6 modules only ZZZ (0 All, 1 to 999) I index (0 All, 1 to 6) XXX 0 to 255</div>
             elif seg[:2] == 'NM':
                 segs_split = seg.split("_")
                 mod_n = int(segs_split[0][2:])
                 index = int(segs_split[1])
                 v = int(segs_split[2])
                 set_neo_module_to(mod_n, index, v)
-            # brightness BXXX = Brightness XXX 000 to 100
             elif seg[0:2] == 'BN':
                 br = int(seg[2:])
-                led.brightness = float(br/100)
+                led.brightness = float(br / 100)
                 led.show()
-            # fade in or out FXXX_TTT = Fade brightness in or out XXX 0 to 100, TTT time between transitions in decimal seconds
             elif seg[0] == 'F':
                 segs_split = seg.split("_")
                 v = int(segs_split[0][1:])
@@ -1066,33 +1050,33 @@ async def set_hdw_async(input_string, dur):
                 while not br == v:
                     if br < v:
                         br += 1
-                        led.brightness = float(br/100)
+                        led.brightness = float(br / 100)
                     else:
                         br -= 1
-                        led.brightness = float(br/100)
+                        led.brightness = float(br / 100)
                     led.show()
                     time.sleep(s)
-            # ZRAND = Random rainbow, fire, or color change
             elif seg[0:] == 'ZRAND':
                 await random_effect(1, 3, dur)
-            # ZRTTT = Rainbow, TTT cycle speed in decimal seconds
             elif seg[:2] == 'ZR':
                 v = float(seg[2:])
                 await rbow(v, dur)
-            # ZFIRE = Fire
             elif seg[0:] == 'ZFIRE':
                 await fire(dur)
-            # ZCOLCH = Color change
             elif seg[0:] == 'ZCOLCH':
                 multi_color()
                 await asyncio.sleep(dur)
-            # QXXX/XXX = Add media to queue XXX/XXX (folder/filename)
             elif seg[0] == 'Q':
                 file_nm = seg[1:]
                 add_command(file_nm)
+            # WXXX = Wait XXX decimal seconds
+            elif seg[0] == 'W':  # wait time
+                s = float(seg[1:])
+                time.sleep(s)
+            if exit_set_hdw_async:
+                return "STOP"
     except Exception as e:
         files.log_item(e)
-
 
 async def saw_servo(num, cycles, stroke_time, end_delay, fall_log):
     global exit_set_hdw_async, p_arr
